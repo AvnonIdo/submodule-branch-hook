@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+#
+# Lives in the AGGREGATE repo (not in the submodules).
+#
+# After switching branches in the aggregate, puts every submodule on the exact
+# commit the aggregate pins, with the branch named in .gitmodules checked out
+# at that commit instead of a detached HEAD.
+#
+# It never moves to the latest commit of a branch, and never discards work:
+#   - uncommitted changes in a submodule      -> submodule left untouched
+#   - unpushed commits on a detached HEAD     -> submodule left untouched
+#   - unpushed commits on the target branch   -> branch left alone, submodule
+#                                                detached at the pinned commit
+#
+# Setup, once per clone:
+#   mkdir -p .githooks && mv post-checkout .githooks/ && chmod +x .githooks/post-checkout
+#   ln -s post-checkout .githooks/post-merge     # same behaviour after git pull
+#   git config core.hooksPath .githooks
+#
+# Set the branch a submodule should be on (commit .gitmodules afterwards):
+#   git submodule set-branch --branch my-feature path/to/submodule
+#
+# Can also be run by hand: .githooks/post-checkout
+
+# Git passes <old HEAD> <new HEAD> <flag>; flag 0 is a file checkout, not a switch.
+[ "${3:-1}" = "0" ] && exit 0
+
+cd "$(git rev-parse --show-toplevel)" || exit 0
+[ -f .gitmodules ] || exit 0
+
+# Hooks inherit GIT_DIR and friends, which would break git inside submodules.
+unset $(git rev-parse --local-env-vars)
+
+warn() { printf 'submodules: %s\n' "$*" >&2; }
+
+sync_submodule() {
+  local name=$1 path=$2 branch pin head current unpushed
+
+  # The pinned commit, as recorded by the aggregate.
+  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" { print $2; exit }')
+  [ -n "$pin" ] || return 0
+
+  branch=$(git config -f .gitmodules --get "submodule.$name.branch")
+  # "." means "same branch name as the aggregate".
+  [ "$branch" = "." ] && branch=$(git symbolic-ref --quiet --short HEAD)
+
+  if [ -e "$path/.git" ]; then
+    head=$(git -C "$path" rev-parse --quiet --verify HEAD)
+    current=$(git -C "$path" symbolic-ref --quiet --short HEAD)
+
+    # Already where it should be.
+    [ "$head" = "$pin" ] && [ "$current" = "$branch" ] && return 0
+
+    if [ -n "$(git -C "$path" status --porcelain --untracked-files=no)" ]; then
+      warn "$path: has uncommitted changes, left untouched"
+      return 0
+    fi
+
+    # Commits made on a detached HEAD that no branch or remote contains.
+    if [ -z "$current" ] && [ -n "$head" ] && [ "$head" != "$pin" ]; then
+      unpushed=$(git -C "$path" rev-list -n 1 "$head" --not --branches --remotes)
+      if [ -n "$unpushed" ]; then
+        warn "$path: detached HEAD has commits that are on no branch, left untouched"
+        return 0
+      fi
+    fi
+  fi
+
+  # Clone if needed, fetch if the pin is missing, check out the pin (detached).
+  if ! git submodule --quiet update --init --checkout -- "$path"; then
+    warn "$path: could not check out pinned commit ${pin:0:10}"
+    return 0
+  fi
+
+  if [ -z "$branch" ]; then
+    warn "$path: no branch set in .gitmodules, detached at ${pin:0:10}"
+    return 0
+  fi
+
+  # Would moving the branch to the pin drop commits that exist nowhere else?
+  if git -C "$path" show-ref --verify --quiet "refs/heads/$branch"; then
+    unpushed=$(git -C "$path" rev-list --count "refs/heads/$branch" --not "$pin" --remotes)
+    if [ "$unpushed" != "0" ]; then
+      warn "$path: '$branch' has $unpushed unpushed commit(s) beyond the pin;" \
+           "detached at ${pin:0:10}. To work on them: git -C '$path' checkout '$branch'"
+      return 0
+    fi
+  fi
+
+  if ! git -C "$path" checkout --quiet --no-track -B "$branch" "$pin"; then
+    warn "$path: could not put '$branch' at ${pin:0:10}"
+    return 0
+  fi
+
+  # Track the remote branch, so git status can say "behind origin/...".
+  if git -C "$path" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+    git -C "$path" branch --quiet --set-upstream-to="origin/$branch" "$branch" >/dev/null
+  fi
+}
+
+# Read "submodule.<name>.path" entries, null-separated so odd names survive.
+while IFS= read -r -d '' entry <&3; do
+  key=${entry%%$'\n'*}
+  path=${entry#*$'\n'}
+  name=${key#submodule.}
+  name=${name%.path}
+  sync_submodule "$name" "$path"
+done 3< <(git config -z -f .gitmodules --get-regexp '^submodule\..*\.path$')
+
+exit 0
