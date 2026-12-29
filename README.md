@@ -63,6 +63,10 @@ git commit -m "Update submodule"
 
 ### Good to know
 
+- Switching to an aggregate branch on the same commit, as `git checkout -b` does,
+  leaves the submodules as they are, so you can start work in a submodule first
+  and create the aggregate branch after. To put them back on their pins, run
+  `.githooks/post-checkout`.
 - If the branch name is the only change, git says "nothing to commit" the first
   time, because it checks before the hook's change counts. Commit again.
 - `git commit path/to/submodule` cannot include a changed branch name, so the

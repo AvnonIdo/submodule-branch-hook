@@ -27,6 +27,12 @@
 # Git passes <old HEAD> <new HEAD> <flag>; flag 0 is a file checkout, not a switch.
 [ "${3:-1}" = "0" ] && exit 0
 
+# Same commit before and after ("git checkout -b", say): the pins are the same, so
+# leave the submodules, and any work just started in them, as they are.
+# Run by hand, with no arguments, the hook always syncs.
+same_commit=
+[ -n "${1:-}" ] && [ "$1" = "${2:-}" ] && same_commit=1
+
 cd "$(git rev-parse --show-toplevel)" || exit 0
 [ -f .gitmodules ] || exit 0
 
@@ -73,6 +79,14 @@ sync_submodule() {
   [ -n "$pin" ] || return 0
 
   branch=$(git config -f .gitmodules --get "submodule.$name.branch")
+
+  # On the same commit, only a "." branch may need to follow the aggregate's new
+  # branch name, and only if that does not move the submodule to another commit.
+  if [ -n "$same_commit" ]; then
+    [ "$branch" = "." ] && [ -e "$path/.git" ] &&
+      [ "$(git -C "$path" rev-parse --quiet --verify HEAD)" = "$pin" ] || return 0
+  fi
+
   # "." means "same branch name as the aggregate".
   [ "$branch" = "." ] && branch=$(git symbolic-ref --quiet --short HEAD)
 
