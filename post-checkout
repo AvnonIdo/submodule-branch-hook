@@ -8,6 +8,7 @@
 #
 # It never moves to the latest commit of a branch, and never discards work:
 #   - uncommitted changes in a submodule      -> submodule left untouched
+#   - a rebase, merge or bisect under way     -> submodule left untouched
 #   - unpushed commits on a detached HEAD     -> submodule left untouched
 #   - unpushed commits on the target branch   -> branch left alone, submodule
 #                                                detached at the pinned commit
@@ -15,7 +16,8 @@
 #
 # Setup, once per clone:
 #   mkdir -p .githooks && mv post-checkout pre-commit .githooks/ && chmod +x .githooks/*
-#   ln -s post-checkout .githooks/post-merge     # same behaviour after git pull
+#   ln -s post-checkout .githooks/post-merge     # after git pull and git merge
+#   ln -s post-checkout .githooks/post-rewrite   # after git rebase
 #   git config core.hooksPath .githooks
 #
 # The branch comes from .gitmodules, where the pre-commit hook records it on each
@@ -24,22 +26,76 @@
 #
 # Can also be run by hand: .githooks/post-checkout
 
-# Git passes <old HEAD> <new HEAD> <flag>; flag 0 is a file checkout, not a switch.
-[ "${3:-1}" = "0" ] && exit 0
+# Git runs this file under three names, each with its own arguments:
+#   post-checkout <old HEAD> <new HEAD> <flag>   flag 0 is a file checkout
+#   post-merge    <squash flag>
+#   post-rewrite  amend|rebase
+event=${0##*/}
+if [ "$event" = post-rewrite ]; then
+  [ "${1:-}" = rebase ] || exit 0   # an amend moves nothing
+elif [ "$event" = post-checkout ]; then
+  [ "${3:-1}" = 0 ] && exit 0
+fi
+
+cd "$(git rev-parse --show-toplevel)" || exit 0
+[ -f .gitmodules ] || exit 0
+git_dir=$(git rev-parse --absolute-git-dir)
+
+# Hooks inherit GIT_DIR and friends, which would break git inside submodules.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+# A submodule path is a plain path, even if it contains characters like * or [.
+export GIT_LITERAL_PATHSPECS=1
 
 # Same commit before and after ("git checkout -b", say): the pins are the same, so
 # leave the submodules, and any work just started in them, as they are.
 # Run by hand, with no arguments, the hook always syncs.
 same_commit=
-[ -n "${1:-}" ] && [ "$1" = "${2:-}" ] && same_commit=1
+# If set, submodules whose pin and branch are the same as in this commit are left
+# as they are, so that a pull or rebase does not interrupt work in a submodule.
+since=
+started=$git_dir/rebase-merge/submodules-started-at
 
-cd "$(git rev-parse --show-toplevel)" || exit 0
-[ -f .gitmodules ] || exit 0
-
-# Hooks inherit GIT_DIR and friends, which would break git inside submodules.
-unset $(git rev-parse --local-env-vars)
+case $event in
+  post-merge)
+    since=$(git rev-parse --quiet --verify ORIG_HEAD) ;;
+  post-rewrite)
+    [ -f "$started" ] && since=$(cat "$started") ;;
+  *)
+    if [ -n "${1:-}" ] && [ -f "$git_dir/rebase-merge/orig-head" ]; then
+      # A rebase is starting, on top of $2. If it has commits to replay, wait for
+      # post-rewrite at the end; that way "git rebase --abort", which runs no hook,
+      # finds the submodules where they were.
+      if [ -n "$(git rev-list --cherry-pick --right-only -n 1 \
+                 "$2...$(cat "$git_dir/rebase-merge/orig-head")" 2>/dev/null)" ]; then
+        [ -f "$started" ] || printf '%s\n' "$1" > "$started"
+        exit 0
+      fi
+    fi
+    [ -n "${1:-}" ] && [ "$1" = "${2:-}" ] && same_commit=1 ;;
+esac
 
 warn() { printf 'submodules: %s\n' "$*" >&2; }
+
+# Branch checked out in repo $1; empty if detached. Not "symbolic-ref --short",
+# which says "heads/main" when there is also a tag called "main".
+current_branch() {
+  local ref
+  ref=$(git -C "$1" symbolic-ref --quiet HEAD) && printf '%s\n' "${ref#refs/heads/}"
+}
+
+# What submodule $1 is in the middle of, if anything.
+operation_in_progress() {
+  local dir
+  dir=$(git -C "$1" rev-parse --absolute-git-dir) || return 1
+  if [ -d "$dir/rebase-merge" ] || [ -d "$dir/rebase-apply" ]; then echo rebase
+  elif [ -f "$dir/MERGE_HEAD" ]; then echo merge
+  elif [ -f "$dir/CHERRY_PICK_HEAD" ]; then echo cherry-pick
+  elif [ -f "$dir/REVERT_HEAD" ]; then echo revert
+  elif [ -f "$dir/BISECT_LOG" ]; then echo bisect
+  else return 1
+  fi
+}
 
 # Is commit $3 on branch $2 of submodule $1, locally or on origin?
 on_branch() {
@@ -69,16 +125,27 @@ warn_not_on_branch() {
   To add it to '$branch': git -C '$path' checkout '$branch' && git -C '$path' merge --ff-only $pin
   Then push that branch, and in the aggregate: git add '$path' && git commit
 EOT
+  if [ "$(git -C "$path" rev-parse --is-shallow-repository)" = true ]; then
+    echo "  '$path' is a shallow clone, so its history may just be too short to tell. To" \
+         "get all of it: git -C '$path' fetch --unshallow" >&2
+  fi
 }
 
 sync_submodule() {
-  local name=$1 path=$2 branch pin head current unpushed remote
+  local name=$1 path=$2 branch pin head current unpushed remote operation url
 
-  # The pinned commit, as recorded by the aggregate.
-  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" { print $2; exit }')
+  # The pinned commit, as recorded by the aggregate. None if it is in conflict.
+  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" && $3 == "0" { print $2 }')
   [ -n "$pin" ] || return 0
 
   branch=$(git config -f .gitmodules --get "submodule.$name.branch")
+
+  if [ -n "$since" ] && [ -e "$path/.git" ] &&
+     [ "$(git rev-parse --quiet --verify "$since:$path")" = "$pin" ] &&
+     [ "$(git config --blob "$since:.gitmodules" --get "submodule.$name.branch" 2>/dev/null)" = "$branch" ]
+  then
+    return 0
+  fi
 
   # On the same commit, only a "." branch may need to follow the aggregate's new
   # branch name, and only if that does not move the submodule to another commit.
@@ -88,16 +155,30 @@ sync_submodule() {
   fi
 
   # "." means "same branch name as the aggregate".
-  [ "$branch" = "." ] && branch=$(git symbolic-ref --quiet --short HEAD)
+  [ "$branch" = "." ] && branch=$(current_branch .)
 
   if [ -e "$path/.git" ]; then
     head=$(git -C "$path" rev-parse --quiet --verify HEAD)
-    current=$(git -C "$path" symbolic-ref --quiet --short HEAD)
+    current=$(current_branch "$path")
 
     # Already where it should be.
     [ "$head" = "$pin" ] && [ "$current" = "$branch" ] && return 0
+  fi
 
-    if [ -n "$(git -C "$path" status --porcelain --untracked-files=no)" ]; then
+  # Submodules that were switched off on purpose.
+  [ "$(git config --type=bool --get "submodule.$name.active")" = false ] && return 0
+  [ "$(git config --get "submodule.$name.update" ||
+       git config -f .gitmodules --get "submodule.$name.update")" = none ] && return 0
+
+  if [ -e "$path/.git" ]; then
+    if operation=$(operation_in_progress "$path"); then
+      warn "$path: in the middle of a $operation, left untouched"
+      return 0
+    fi
+
+    # Submodules inside this one do not count: they are not moved, so nothing in
+    # them is at risk, and they would otherwise block every later switch.
+    if [ -n "$(git -C "$path" status --porcelain --untracked-files=no --ignore-submodules=all)" ]; then
       warn "$path: has uncommitted changes, left untouched"
       return 0
     fi
@@ -113,9 +194,25 @@ sync_submodule() {
   fi
 
   # Clone if needed, fetch if the pin is missing, check out the pin (detached).
-  if ! git submodule --quiet update --init --checkout -- "$path"; then
+  # Judge by the result: a failing hook inside the submodule also reports an error.
+  if ! git submodule --quiet update --init --checkout -- "$path" &&
+     ! { [ -e "$path/.git" ] && [ "$(git -C "$path" rev-parse --quiet --verify HEAD)" = "$pin" ]; }
+  then
     warn "$path: could not check out pinned commit ${pin:0:10}"
+    url=$(git config -f .gitmodules --get "submodule.$name.url")
+    case $url in
+      ./*|../*) ;;   # relative, so it never matches the full URL in the config
+      *) [ "$url" = "$(git config --get "submodule.$name.url")" ] ||
+           warn "$path: its URL in .gitmodules is now $url. To use it:" \
+                "git submodule sync -- '$path' && .githooks/post-checkout" ;;
+    esac
     return 0
+  fi
+
+  # This moves only the submodule itself, as git does; say so if it has its own.
+  if git -C "$path" submodule status --recursive 2>/dev/null | grep '^+' >/dev/null; then
+    warn "$path: has submodules of its own that are out of date." \
+         "To update them: git -C '$path' submodule update --recursive"
   fi
 
   if [ -z "$branch" ]; then
@@ -149,13 +246,17 @@ sync_submodule() {
     fi
   fi
 
-  if ! git -C "$path" checkout --quiet --no-track -B "$branch" "$pin"; then
+  if ! git -C "$path" checkout --quiet --no-track -B "$branch" "$pin" &&
+     [ "$(current_branch "$path")" != "$branch" ]
+  then
     warn "$path: could not put '$branch' at ${pin:0:10}"
     return 0
   fi
 
-  # Track the remote branch, so git status can say "behind origin/...".
-  if git -C "$path" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+  # Track the remote branch, so git status can say "behind origin/...", unless the
+  # branch already tracks something else, such as another remote.
+  if ! git -C "$path" config --get "branch.$branch.merge" >/dev/null &&
+     git -C "$path" show-ref --verify --quiet "refs/remotes/origin/$branch"; then
     git -C "$path" branch --quiet --set-upstream-to="origin/$branch" "$branch" >/dev/null
   fi
 }

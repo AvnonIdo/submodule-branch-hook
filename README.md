@@ -20,7 +20,8 @@ there:
 mkdir -p .githooks
 mv post-checkout pre-commit .githooks/
 chmod +x .githooks/*
-ln -s post-checkout .githooks/post-merge   # also run after git pull
+ln -s post-checkout .githooks/post-merge     # also run after git pull and git merge
+ln -s post-checkout .githooks/post-rewrite   # also run after git rebase
 git config core.hooksPath .githooks
 git add .githooks
 git commit -m "Add submodule hooks"
@@ -69,6 +70,8 @@ git commit -m "Update submodule"
   `.githooks/post-checkout`.
 - If the branch name is the only change, git says "nothing to commit" the first
   time, because it checks before the hook's change counts. Commit again.
+- `git pull` and `git rebase` in the aggregate leave a submodule alone if its pin
+  and branch did not change, so they do not interrupt work in progress.
 - `git commit path/to/submodule` cannot include a changed branch name, so the
   hook stops it. Use `git add` and then a plain `git commit`.
 - Merging a feature branch of the aggregate into `main` brings the feature's
@@ -90,12 +93,41 @@ git checkout main && git merge --ff-only <commit> # bring it into main
 Push that branch, or it stays detached for everyone else. Then `git add` the
 submodule and commit in the aggregate.
 
+### When to run it by hand
+
+Git runs no hook after these, so the submodules stay where they were and show up
+as modified. Do not `git add` them; run `.githooks/post-checkout` instead.
+
+- `git reset --hard`
+- `git cherry-pick` or `git revert` of a commit that changes a pin
+- finishing a merge that had conflicts
+
+### Special submodules
+
+- **Not wanted on this machine:** `git config submodule.<name>.active false`, and
+  the hook will not clone or move it.
+- **With submodules of its own:** those are not moved. The hook says so when they
+  are out of date, and prints the command to update them.
+- **Shallow clones** usually come up detached, because their history is too short
+  to tell whether the pin is on the branch. The hook prints the command to get the
+  full history.
+
 ## When post-checkout leaves a submodule alone
 
 | State of the submodule | What the hook does |
 | --- | --- |
 | Uncommitted changes | Leaves it untouched and warns |
+| A rebase, merge, cherry-pick, revert or bisect in progress | Leaves it untouched and warns |
 | Detached HEAD with commits on no branch | Leaves it untouched and warns |
 | Unpushed commits on the target branch | Keeps the branch, detaches at the pinned commit, and prints how to get back |
 | Pinned commit is not on the recorded branch | Leaves the branch alone, detaches at the pinned commit, and prints how to fix it |
 | No branch recorded | Detaches at the pinned commit and warns |
+
+## Tests
+
+On Linux:
+
+```sh
+tests/run.sh                                         # every case
+for i in $(seq 50); do tests/random.sh $i; done      # random operations; silent if all is well
+```

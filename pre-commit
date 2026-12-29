@@ -15,21 +15,32 @@
 cd "$(git rev-parse --show-toplevel)" || exit 0
 git cat-file -e :.gitmodules 2>/dev/null || exit 0
 
+# A submodule path is a plain path, even if it contains characters like * or [.
+export GIT_LITERAL_PATHSPECS=1
+
 warn() { printf 'submodules: %s\n' "$*" >&2; }
 
 # Hooks inherit GIT_DIR, GIT_INDEX_FILE and friends. The aggregate needs them,
 # but they must not leak into git commands run inside a submodule.
 in_submodule() {
   local dir=$1; shift
+  # shellcheck disable=SC2046
   ( unset $(git rev-parse --local-env-vars); git -C "$dir" "$@" )
 }
+
+# "git commit <path>" commits from a temporary index, so a change made here would
+# be committed but look reverted in the real index.
+partial=
+case "${GIT_INDEX_FILE##*/}" in next-index-*) partial=1 ;; esac
 
 # Work on the staged .gitmodules, so unstaged edits to it are not swept in.
 staged=$(mktemp) || exit 1
 trap 'rm -f "$staged"' EXIT
 git show :.gitmodules > "$staged" || exit 1
 
-aggregate_branch=$(git symbolic-ref --quiet --short HEAD)
+# Full names, because "--short" says "heads/main" if there is also a tag "main".
+aggregate_branch=$(git symbolic-ref --quiet HEAD)
+aggregate_branch=${aggregate_branch#refs/heads/}
 names=() branches=()
 
 while IFS= read -r -d '' entry <&3; do
@@ -39,7 +50,8 @@ while IFS= read -r -d '' entry <&3; do
   name=${name%.path}
 
   [ -e "$path/.git" ] || continue
-  current=$(in_submodule "$path" symbolic-ref --quiet --short HEAD) || continue
+  current=$(in_submodule "$path" symbolic-ref --quiet HEAD) || continue
+  current=${current#refs/heads/}
 
   recorded=$(git config -f "$staged" --get "submodule.$name.branch")
   [ "$recorded" = "$current" ] && continue
@@ -49,7 +61,7 @@ while IFS= read -r -d '' entry <&3; do
     [ -z "$aggregate_branch" ] || [ "$aggregate_branch" = "$current" ] && continue
   fi
 
-  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" { print $2; exit }')
+  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" && $3 == "0" { print $2 }')
   [ -n "$pin" ] || continue
   if [ "$(in_submodule "$path" rev-parse --quiet --verify HEAD)" != "$pin" ]; then
     warn "$path: on '$current', but its current commit is not staged;" \
@@ -57,19 +69,19 @@ while IFS= read -r -d '' entry <&3; do
     continue
   fi
 
+  # Not part of a "git commit <path>" about something else; the next one gets it.
+  [ -n "$partial" ] && [ "$(git rev-parse --quiet --verify "HEAD:$path")" = "$pin" ] && continue
+
   names+=("$name") branches+=("$current")
 done 3< <(git config -z -f "$staged" --get-regexp '^submodule\..*\.path$')
 
 [ "${#names[@]}" -gt 0 ] || exit 0
 
-# "git commit <path>" commits from a temporary index, so a change made here would
-# be committed but look reverted in the real index. Stop instead.
-case "${GIT_INDEX_FILE##*/}" in
-  next-index-*)
-    warn "submodule branches changed (${names[*]}), which 'git commit <path>' cannot include."
-    warn "Use 'git add' and then a plain 'git commit', or add --no-verify to skip this."
-    exit 1 ;;
-esac
+if [ -n "$partial" ]; then
+  warn "submodule branches changed (${names[*]}), which 'git commit <path>' cannot include."
+  warn "Use 'git add' and then a plain 'git commit', or add --no-verify to skip this."
+  exit 1
+fi
 
 for i in "${!names[@]}"; do
   key="submodule.${names[$i]}.branch"
