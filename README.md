@@ -71,6 +71,21 @@ git commit -m "Update submodule"
   submodule branch names along. After merging in the submodules too, switch them
   back to `main` and commit in the aggregate.
 
+### When the pinned commit is not on the recorded branch
+
+This happens if you pin a commit while the submodule is detached, commit with
+`--no-verify`, or if the branch was rebased and force-pushed. The submodule comes
+up detached. In the submodule, do one of these:
+
+```sh
+git checkout other-branch                         # a branch that already has the commit
+git checkout -b new-branch                        # a new branch for it
+git checkout main && git merge --ff-only <commit> # bring it into main
+```
+
+Push that branch, or it stays detached for everyone else. Then `git add` the
+submodule and commit in the aggregate.
+
 ## When post-checkout leaves a submodule alone
 
 | State of the submodule | What the hook does |
@@ -78,4 +93,5 @@ git commit -m "Update submodule"
 | Uncommitted changes | Leaves it untouched and warns |
 | Detached HEAD with commits on no branch | Leaves it untouched and warns |
 | Unpushed commits on the target branch | Keeps the branch, detaches at the pinned commit, and prints how to get back |
+| Pinned commit is not on the recorded branch | Leaves the branch alone, detaches at the pinned commit, and prints how to fix it |
 | No branch recorded | Detaches at the pinned commit and warns |

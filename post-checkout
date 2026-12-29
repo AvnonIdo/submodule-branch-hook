@@ -11,6 +11,7 @@
 #   - unpushed commits on a detached HEAD     -> submodule left untouched
 #   - unpushed commits on the target branch   -> branch left alone, submodule
 #                                                detached at the pinned commit
+#   - pinned commit is not on the branch      -> same, and prints how to fix it
 #
 # Setup, once per clone:
 #   mkdir -p .githooks && mv post-checkout pre-commit .githooks/ && chmod +x .githooks/*
@@ -34,8 +35,38 @@ unset $(git rev-parse --local-env-vars)
 
 warn() { printf 'submodules: %s\n' "$*" >&2; }
 
+# Is commit $3 on branch $2 of submodule $1, locally or on origin?
+on_branch() {
+  local ref
+  for ref in "refs/heads/$2" "refs/remotes/origin/$2"; do
+    git -C "$1" merge-base --is-ancestor "$3" "$ref" 2>/dev/null && return 0
+  done
+  return 1
+}
+
+branch_exists() {
+  git -C "$1" show-ref --verify --quiet "refs/heads/$2" ||
+    git -C "$1" show-ref --verify --quiet "refs/remotes/origin/$2"
+}
+
+warn_not_on_branch() {
+  local path=$1 branch=$2 pin=$3 holders
+  holders=$(
+    { git -C "$path" for-each-ref --contains "$pin" --format='%(refname:lstrip=2)' refs/heads
+      git -C "$path" for-each-ref --contains "$pin" --format='%(refname:lstrip=3)' refs/remotes/origin
+    } | grep -vx HEAD | sort -u | head -n 5 | paste -sd ' ' -)
+  warn "$path: pinned commit ${pin:0:10} is not on '$branch', the recorded branch; detached there."
+  cat >&2 <<EOT
+  Branches that have it: ${holders:-none}
+  To use one of those:    git -C '$path' checkout <branch>
+  To start a new branch:  git -C '$path' checkout -b <new-branch>
+  To add it to '$branch': git -C '$path' checkout '$branch' && git -C '$path' merge --ff-only $pin
+  Then push that branch, and in the aggregate: git add '$path' && git commit
+EOT
+}
+
 sync_submodule() {
-  local name=$1 path=$2 branch pin head current unpushed
+  local name=$1 path=$2 branch pin head current unpushed remote
 
   # The pinned commit, as recorded by the aggregate.
   pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" { print $2; exit }')
@@ -78,9 +109,25 @@ sync_submodule() {
     return 0
   fi
 
-  # Would moving the branch to the pin drop commits that exist nowhere else?
+  # Never put a branch on a commit that is not part of it. If it looks that way,
+  # refresh the branch from origin first, as the local view may be out of date.
+  # A branch that exists nowhere (deleted after a merge, say) is simply created.
+  if ! on_branch "$path" "$branch" "$pin"; then
+    GIT_TERMINAL_PROMPT=0 git -C "$path" fetch --quiet origin \
+      "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null
+    if ! on_branch "$path" "$branch" "$pin" && branch_exists "$path" "$branch"; then
+      warn_not_on_branch "$path" "$branch" "$pin"
+      return 0
+    fi
+  fi
+
+  # Would moving the branch to the pin drop commits from it that are not on the
+  # same branch on origin? (Being on some other remote branch is not enough.)
   if git -C "$path" show-ref --verify --quiet "refs/heads/$branch"; then
-    unpushed=$(git -C "$path" rev-list --count "refs/heads/$branch" --not "$pin" --remotes)
+    remote=
+    git -C "$path" show-ref --verify --quiet "refs/remotes/origin/$branch" &&
+      remote="refs/remotes/origin/$branch"
+    unpushed=$(git -C "$path" rev-list --count "refs/heads/$branch" --not "$pin" ${remote:+"$remote"})
     if [ "$unpushed" != "0" ]; then
       warn "$path: '$branch' has $unpushed unpushed commit(s) beyond the pin;" \
            "detached at ${pin:0:10}. To work on them: git -C '$path' checkout '$branch'"
