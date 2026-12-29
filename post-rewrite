@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Same work as post-checkout, which sees from the file name which event this is.
+# A small script instead of a symlink, because Windows often has no symlinks.
+. "${0%/*}/post-checkout"

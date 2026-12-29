@@ -14,11 +14,9 @@
 #                                                detached at the pinned commit
 #   - pinned commit is not on the branch      -> same, and prints how to fix it
 #
-# Setup, once per clone:
-#   mkdir -p .githooks && mv post-checkout pre-commit .githooks/ && chmod +x .githooks/*
-#   ln -s post-checkout .githooks/post-merge     # after git pull and git merge
-#   ln -s post-checkout .githooks/post-rewrite   # after git rebase
-#   git config core.hooksPath .githooks
+# Setup:
+#   see README.md. post-merge (after git pull and git merge) and post-rewrite (after
+#   git rebase) are small scripts that run this one.
 #
 # The branch comes from .gitmodules, where the pre-commit hook records it on each
 # commit. To set it by hand (commit .gitmodules afterwards):

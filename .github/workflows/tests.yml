@@ -1,0 +1,28 @@
+name: tests
+on:
+  push:
+    branches: [windows-support]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: git --version; bash --version | head -1; git config --system --list | grep -E 'autocrlf|symlinks'
+      - name: tests
+        run: |
+          set +e
+          tests/run.sh > result.txt 2>&1; code=$?
+          cat result.txt
+          # Also as annotations, which are readable without opening the log.
+          { tail -n 1 result.txt; grep -vE '^ok|^$' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
+          echo
+          exit $code

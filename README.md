@@ -13,19 +13,22 @@ does not remember which branch you were on. These two hooks do:
 
 ## Add them to an aggregate repo
 
-Run from the root of the aggregate, with `post-checkout` and `pre-commit` copied
-there:
+Run from the root of the aggregate, with the four hook files (`post-checkout`,
+`post-merge`, `post-rewrite` and `pre-commit`) copied there:
 
 ```sh
 mkdir -p .githooks
-mv post-checkout pre-commit .githooks/
+mv post-checkout post-merge post-rewrite pre-commit .githooks/
+echo '* text eol=lf' > .githooks/.gitattributes   # keeps them working on Windows
 chmod +x .githooks/*
-ln -s post-checkout .githooks/post-merge     # also run after git pull and git merge
-ln -s post-checkout .githooks/post-rewrite   # also run after git rebase
 git config core.hooksPath .githooks
 git add .githooks
+git add --chmod=+x .githooks/p*                   # needed if you do this on Windows
 git commit -m "Add submodule hooks"
 ```
+
+`post-merge` and `post-rewrite` only run `post-checkout` again, after a pull, merge
+or rebase.
 
 ## After cloning the aggregate
 
@@ -125,7 +128,7 @@ as modified. Do not `git add` them; run `.githooks/post-checkout` instead.
 
 ## Tests
 
-On Linux:
+On Linux, macOS or Windows (in Git Bash):
 
 ```sh
 tests/run.sh                                         # every case
