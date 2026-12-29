@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+#
+# Lives in the AGGREGATE repo, next to post-checkout.
+#
+# Before each commit in the aggregate, records the branch every submodule is on
+# in .gitmodules, and includes that in the commit. post-checkout reads it back
+# when you return to this commit.
+#
+# A branch is recorded only if the commit being pinned is the one the submodule
+# has checked out, so the recorded branch and the pinned commit always match.
+# Detached submodules keep whatever branch is already recorded.
+#
+# Skip it for one commit with: git commit --no-verify
+
+cd "$(git rev-parse --show-toplevel)" || exit 0
+git cat-file -e :.gitmodules 2>/dev/null || exit 0
+
+warn() { printf 'submodules: %s\n' "$*" >&2; }
+
+# Hooks inherit GIT_DIR, GIT_INDEX_FILE and friends. The aggregate needs them,
+# but they must not leak into git commands run inside a submodule.
+in_submodule() {
+  local dir=$1; shift
+  ( unset $(git rev-parse --local-env-vars); git -C "$dir" "$@" )
+}
+
+# Work on the staged .gitmodules, so unstaged edits to it are not swept in.
+staged=$(mktemp) || exit 1
+trap 'rm -f "$staged"' EXIT
+git show :.gitmodules > "$staged" || exit 1
+
+aggregate_branch=$(git symbolic-ref --quiet --short HEAD)
+names=() branches=()
+
+while IFS= read -r -d '' entry <&3; do
+  key=${entry%%$'\n'*}
+  path=${entry#*$'\n'}
+  name=${key#submodule.}
+  name=${name%.path}
+
+  [ -e "$path/.git" ] || continue
+  current=$(in_submodule "$path" symbolic-ref --quiet --short HEAD) || continue
+
+  recorded=$(git config -f "$staged" --get "submodule.$name.branch")
+  [ "$recorded" = "$current" ] && continue
+  # "." means "same name as the aggregate's branch"; keep it while that is true,
+  # and while the aggregate is on no branch (a rebase, say).
+  if [ "$recorded" = "." ]; then
+    [ -z "$aggregate_branch" ] || [ "$aggregate_branch" = "$current" ] && continue
+  fi
+
+  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" { print $2; exit }')
+  [ -n "$pin" ] || continue
+  if [ "$(in_submodule "$path" rev-parse --quiet --verify HEAD)" != "$pin" ]; then
+    warn "$path: on '$current', but its current commit is not staged;" \
+         "keeping branch '${recorded:-none}'. To pin it: git add '$path'"
+    continue
+  fi
+
+  names+=("$name") branches+=("$current")
+done 3< <(git config -z -f "$staged" --get-regexp '^submodule\..*\.path$')
+
+[ "${#names[@]}" -gt 0 ] || exit 0
+
+# "git commit <path>" commits from a temporary index, so a change made here would
+# be committed but look reverted in the real index. Stop instead.
+case "${GIT_INDEX_FILE##*/}" in
+  next-index-*)
+    warn "submodule branches changed (${names[*]}), which 'git commit <path>' cannot include."
+    warn "Use 'git add' and then a plain 'git commit', or add --no-verify to skip this."
+    exit 1 ;;
+esac
+
+for i in "${!names[@]}"; do
+  key="submodule.${names[$i]}.branch"
+  git config -f "$staged" "$key" "${branches[$i]}" || exit 1
+  [ -f .gitmodules ] && git config -f .gitmodules "$key" "${branches[$i]}"
+  warn "${names[$i]}: recorded branch '${branches[$i]}'"
+done
+
+blob=$(git hash-object -w --no-filters "$staged") || exit 1
+git update-index --cacheinfo "100644,$blob,.gitmodules" || exit 1
