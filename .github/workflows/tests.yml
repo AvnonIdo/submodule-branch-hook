@@ -8,21 +8,36 @@ concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  windows:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: tests
+        run: |
+          set +e
+          # Use the bash that comes with macOS, not a newer one from Homebrew.
+          mkdir "$RUNNER_TEMP/bin"; ln -s /bin/bash "$RUNNER_TEMP/bin/bash"; export PATH="$RUNNER_TEMP/bin:$PATH"
+          tests/run.sh > result.txt 2>&1; code=$?
+          echo "      $(uname) $(env bash -c 'echo $BASH_VERSION'), $(git --version)" >> result.txt
+          cat result.txt
+          { tail -n 1 result.txt; grep -vE '^ok|^$|^On branch|^nothing to commit|^Adding' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
+          echo
+          exit $code
+  windows-speed:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v5
-      - run: git --version; bash --version | head -1; git config --system --list | grep -E 'autocrlf|symlinks'
       - name: tests
         run: |
           set +e
-          tests/run.sh > result.txt 2>&1; code=$?
+          JOBS=1 tests/run.sh speed > result.txt 2>&1; code=$?
+          echo "      $(uname) $BASH_VERSION, $(git --version)" >> result.txt
           cat result.txt
-          # Also as annotations, which are readable without opening the log.
           { tail -n 1 result.txt; grep -vE '^ok|^$|^On branch|^nothing to commit|^Adding' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
           echo
           exit $code
