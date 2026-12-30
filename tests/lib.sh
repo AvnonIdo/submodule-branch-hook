@@ -5,6 +5,7 @@ W=$(mktemp -d); case $(uname) in MINGW*|MSYS*) WINDOWS=1; W=$(cygpath -m "$W"); 
 export HOME=$W GIT_CONFIG_GLOBAL=$W/gitconfig; [ -n "$WINDOWS" ] || export GIT_CONFIG_NOSYSTEM=1; cd "$W"
 printf '{ echo break; cat "$1"; } >"$1.new" && mv "$1.new" "$1"\n' >pause_first.sh; printf 'sed 2d "$1" >"$1.new" && mv "$1.new" "$1"\n' >drop_second.sh
 PAUSE_FIRST="sh '$W/pause_first.sh'" DROP_SECOND="sh '$W/drop_second.sh'"
+export GIT_EDITOR=true
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
 g() { git config --global "$@"; }
 g user.name t; g user.email t@t; g protocol.file.allow always; g init.defaultBranch main; g advice.detachedHead false

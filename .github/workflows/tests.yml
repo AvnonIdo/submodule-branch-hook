@@ -15,7 +15,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: git --version; bash --version | head -1; git config --system --list | grep -E 'autocrlf|symlinks'
       - name: tests
         run: |
@@ -23,6 +23,6 @@ jobs:
           tests/run.sh > result.txt 2>&1; code=$?
           cat result.txt
           # Also as annotations, which are readable without opening the log.
-          { tail -n 1 result.txt; grep -vE '^ok|^$' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
+          { tail -n 1 result.txt; grep -vE '^ok|^$|^On branch|^nothing to commit|^Adding' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
           echo
           exit $code

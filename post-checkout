@@ -130,13 +130,7 @@ EOT
 }
 
 sync_submodule() {
-  local name=$1 path=$2 branch pin head current unpushed remote operation url
-
-  # The pinned commit, as recorded by the aggregate. None if it is in conflict.
-  pin=$(git ls-files -s -- "$path" | awk '$1 == "160000" && $3 == "0" { print $2 }')
-  [ -n "$pin" ] || return 0
-
-  branch=$(git config -f .gitmodules --get "submodule.$name.branch")
+  local name=$1 path=$2 pin=$3 branch=$4 head current unpushed remote operation url
 
   if [ -n "$since" ] && [ -e "$path/.git" ] &&
      [ "$(git rev-parse --quiet --verify "$since:$path")" = "$pin" ] &&
@@ -156,8 +150,12 @@ sync_submodule() {
   [ "$branch" = "." ] && branch=$(current_branch .)
 
   if [ -e "$path/.git" ]; then
-    head=$(git -C "$path" rev-parse --quiet --verify HEAD)
-    current=$(current_branch "$path")
+    # Prints the commit, then the full branch name, or "HEAD" if detached.
+    { read -r head; read -r current; } <<<"$(git -C "$path" rev-parse HEAD --symbolic-full-name HEAD 2>/dev/null)"
+    case $current in
+      refs/heads/*) current=${current#refs/heads/} ;;
+      *) current= ;;
+    esac
 
     # Already where it should be.
     [ "$head" = "$pin" ] && [ "$current" = "$branch" ] && return 0
@@ -259,13 +257,41 @@ sync_submodule() {
   fi
 }
 
-# Read "submodule.<name>.path" entries, null-separated so odd names survive.
+# Everything the aggregate knows is read with two git commands, however many
+# submodules there are: starting a program is slow on Windows.
+names=() paths=() branch_names=() branch_values=() pins=() pin_paths=()
+
 while IFS= read -r -d '' entry <&3; do
   key=${entry%%$'\n'*}
-  path=${entry#*$'\n'}
+  value=${entry#*$'\n'}
   name=${key#submodule.}
-  name=${name%.path}
-  sync_submodule "$name" "$path"
-done 3< <(git config -z -f .gitmodules --get-regexp '^submodule\..*\.path$')
+  case $name in
+    *.path) names+=("${name%.path}") paths+=("$value") ;;
+    *.branch) branch_names+=("${name%.branch}") branch_values+=("$value") ;;
+  esac
+done 3< <(git config -z -f .gitmodules --get-regexp '^submodule\..*\.(path|branch)$')
+[ "${#paths[@]}" -gt 0 ] || exit 0
+
+# Pinned commits: "160000 <commit> 0<tab><path>". Any other last number is a pin in
+# a merge conflict, which is skipped.
+while IFS= read -r -d '' entry <&3; do
+  case $entry in
+    "160000 "*" 0"$'\t'*)
+      pin=${entry#* }
+      pins+=("${pin%% *}") pin_paths+=("${entry#*$'\t'}") ;;
+  esac
+done 3< <(git ls-files -s -z -- "${paths[@]}")
+
+for i in "${!names[@]}"; do
+  pin='' branch=''
+  for j in "${!pins[@]}"; do
+    [ "${pin_paths[$j]}" = "${paths[$i]}" ] && pin=${pins[$j]} && break
+  done
+  [ -n "$pin" ] || continue
+  for j in "${!branch_names[@]}"; do
+    [ "${branch_names[$j]}" = "${names[$i]}" ] && branch=${branch_values[$j]}
+  done
+  sync_submodule "${names[$i]}" "${paths[$i]}" "$pin" "$branch"
+done
 
 exit 0
