@@ -143,3 +143,7 @@ for i in $(seq 50); do tests/random.sh $i; done      # random operations; silent
 
 The `tests` workflow runs the first command on GitHub's Linux, macOS and Windows
 machines. Start it by hand from the Actions tab.
+
+## License
+
+[MIT](LICENSE)
