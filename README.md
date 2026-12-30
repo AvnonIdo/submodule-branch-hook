@@ -126,6 +126,12 @@ as modified. Do not `git add` them; run `.githooks/post-checkout` instead.
 | Pinned commit is not on the recorded branch | Leaves the branch alone, detaches at the pinned commit, and prints how to fix it |
 | No branch recorded | Detaches at the pinned commit and warns |
 
+### Speed
+
+With nothing to move, a switch costs a few hundredths of a second per submodule on
+Windows, and less on macOS and Linux. Each submodule that does move adds about two
+seconds on Windows, and a fraction of a second elsewhere.
+
 ## Tests
 
 On Linux, macOS or Windows (in Git Bash):
@@ -134,3 +140,6 @@ On Linux, macOS or Windows (in Git Bash):
 tests/run.sh                                         # every case
 for i in $(seq 50); do tests/random.sh $i; done      # random operations; silent if all is well
 ```
+
+The `tests` workflow runs the first command on GitHub's Linux, macOS and Windows
+machines. Start it by hand from the Actions tab.

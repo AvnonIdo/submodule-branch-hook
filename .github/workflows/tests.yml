@@ -1,43 +1,23 @@
+# Started by hand (Actions tab > tests > Run workflow), so that pushes do not use up
+# the monthly GitHub Actions allowance.
 name: tests
-on:
-  push:
-    branches: [windows-support]
+on: workflow_dispatch
 permissions:
   contents: read
-concurrency:
-  group: tests-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-      - name: tests
-        run: |
-          set +e
-          # Use the bash that comes with macOS, not a newer one from Homebrew.
-          mkdir "$RUNNER_TEMP/bin"; ln -s /bin/bash "$RUNNER_TEMP/bin/bash"; export PATH="$RUNNER_TEMP/bin:$PATH"
-          tests/run.sh > result.txt 2>&1; code=$?
-          echo "      $(uname) $(env bash -c 'echo $BASH_VERSION'), $(git --version)" >> result.txt
-          cat result.txt
-          { tail -n 1 result.txt; grep -vE '^ok|^$|^On branch|^nothing to commit|^Adding' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
-          echo
-          exit $code
-  windows-speed:
-    runs-on: windows-latest
-    timeout-minutes: 10
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v5
-      - name: tests
-        run: |
-          set +e
-          JOBS=1 tests/run.sh speed > result.txt 2>&1; code=$?
-          echo "      $(uname) $BASH_VERSION, $(git --version)" >> result.txt
-          cat result.txt
-          { tail -n 1 result.txt; grep -vE '^ok|^$|^On branch|^nothing to commit|^Adding' result.txt; } | head -c 30000 | awk '{ gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A", $0 }' | sed 's/^/::notice title=result::/'
-          echo
-          exit $code
+      - name: Use the bash that comes with macOS
+        if: runner.os == 'macOS'
+        run: mkdir "$RUNNER_TEMP/bin" && ln -s /bin/bash "$RUNNER_TEMP/bin/bash" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: tests/run.sh
